@@ -3,9 +3,11 @@ create extension if not exists pgcrypto;
 create table if not exists public.profiles (
   id uuid primary key references auth.users (id) on delete cascade,
   email text not null,
+  full_name text not null default '',
   role text not null default 'staff' check (role in ('admin', 'staff')),
   created_at timestamptz not null default now()
 );
+alter table public.profiles add column if not exists full_name text not null default '';
 
 create table if not exists public.suppliers (
   id uuid primary key default gen_random_uuid(),
@@ -85,7 +87,8 @@ create or replace function public.current_user_role()
 returns text
 language sql
 stable
-security definer
+  insert into public.profiles (id, email, full_name)
+  values (new.id, coalesce(new.email, ''), coalesce(new.raw_user_meta_data->>'full_name', ''));
 set search_path = public
 as $$
   select role from public.profiles where id = (select auth.uid())
@@ -112,7 +115,8 @@ security definer
 set search_path = public
 as $$
 begin
-  insert into public.profiles (id, email) values (new.id, coalesce(new.email, ''));
+  insert into public.profiles (id, email, full_name)
+  values (new.id, coalesce(new.email, ''), coalesce(new.raw_user_meta_data->>'full_name', ''));
   return new;
 end;
 $$;
@@ -158,6 +162,8 @@ alter table public.payments enable row level security;
 
 drop policy if exists "Users read own profile" on public.profiles;
 create policy "Users read own profile" on public.profiles for select to authenticated using (id = (select auth.uid()));
+drop policy if exists "Users update own profile" on public.profiles;
+create policy "Users update own profile" on public.profiles for update to authenticated using (id = (select auth.uid())) with check (id = (select auth.uid()));
 drop policy if exists "Admins manage profiles" on public.profiles;
 create policy "Admins manage profiles" on public.profiles for all to authenticated using (public.current_user_role() = 'admin') with check (public.current_user_role() = 'admin');
 

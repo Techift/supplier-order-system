@@ -1,9 +1,5 @@
-import { createClient } from '@supabase/supabase-js'
-
-const url = import.meta.env.VITE_SUPABASE_URL
-const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
-export const hasSupabase = Boolean(url && anonKey)
-export const supabase = hasSupabase ? createClient(url, anonKey) : { auth: { getUser: null } }
+import { hasSupabase, supabase } from './services/supabase.js'
+export { hasSupabase, supabase }
 const storageKey = 'northstar-supplier-records-v1'
 
 const demoData = {
@@ -62,18 +58,19 @@ export async function loadStore() {
   }
 }
 
-export async function saveStore(store) {
+export async function saveStore(store, previous = { suppliers: [], orders: [], deliveries: [], payments: [] }) {
   if (!hasSupabase) { localSave(store); return }
-  if (!store.suppliers.length && !store.orders.length && !store.deliveries.length && !store.payments.length) return
+  const changed = (items, oldItems) => items.filter((item) => JSON.stringify(item) !== JSON.stringify(oldItems.find((oldItem) => oldItem.id === item.id)))
   if (store.role === 'admin') {
-    const supplierRows = store.suppliers.map((s) => ({ id: s.id, supplier_code: s.code, name: s.name, contact_person: s.contact, phone: s.phone, email: s.email, address: s.address, products_supplied: s.products, registered_at: s.registeredAt }))
+    const supplierRows = changed(store.suppliers, previous.suppliers).map((s) => ({ id: s.id, supplier_code: s.code, name: s.name, contact_person: s.contact, phone: s.phone, email: s.email, address: s.address, products_supplied: s.products, registered_at: s.registeredAt }))
     if (supplierRows.length) { const result = await supabase.from('suppliers').upsert(supplierRows); if (result.error) throw result.error }
   }
   const { data: userData, error: userError } = await supabase.auth.getUser()
   if (userError) throw userError
-  const orderRows = store.orders.map((o) => ({ id: o.id, order_number: o.number, supplier_id: o.supplierId, assigned_to: o.assignedTo || userData.user?.id, order_date: o.orderDate, expected_delivery_date: o.expectedDate || null, status: o.status, notes: o.notes, total_amount: o.total }))
+  const changedOrders = changed(store.orders, previous.orders)
+  const orderRows = changedOrders.map((o) => ({ id: o.id, order_number: o.number, supplier_id: o.supplierId, assigned_to: o.assignedTo || userData.user?.id, order_date: o.orderDate, expected_delivery_date: o.expectedDate || null, status: o.status, notes: o.notes, total_amount: o.total }))
   if (orderRows.length) { const result = await supabase.from('purchase_orders').upsert(orderRows); if (result.error) throw result.error }
-  for (const order of store.orders) {
+  for (const order of changedOrders) {
     const removed = await supabase.from('order_items').delete().eq('order_id', order.id)
     if (removed.error) throw removed.error
     if (order.items.length) {
@@ -82,9 +79,9 @@ export async function saveStore(store) {
       if (inserted.error) throw inserted.error
     }
   }
-  const deliveryRows = store.deliveries.map((d) => ({ id: d.id, order_id: d.orderId, status: d.status, actual_delivery_date: d.actualDate || null, remarks: d.remarks }))
+  const deliveryRows = changed(store.deliveries, previous.deliveries).map((d) => ({ id: d.id, order_id: d.orderId, status: d.status, actual_delivery_date: d.actualDate || null, remarks: d.remarks }))
   if (deliveryRows.length) { const result = await supabase.from('deliveries').upsert(deliveryRows); if (result.error) throw result.error }
-  const paymentRows = store.payments.map((p) => ({ id: p.id, order_id: p.orderId, payment_date: p.date, method: p.method, amount: p.amount }))
+  const paymentRows = changed(store.payments, previous.payments).map((p) => ({ id: p.id, order_id: p.orderId, payment_date: p.date, method: p.method, amount: p.amount }))
   if (paymentRows.length) { const result = await supabase.from('payments').upsert(paymentRows); if (result.error) throw result.error }
 }
 

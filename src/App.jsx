@@ -6,10 +6,13 @@ import {
   MoreHorizontal, PackageCheck, Plus, Search, Settings, ShieldCheck, Truck,
   UsersRound, Wallet, X,
 } from 'lucide-react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import {
   Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
-import { loadStore, saveStore, deleteRecord, supabase, hasSupabase } from './data.js'
+import { loadStore, saveStore, deleteRecord, hasSupabase } from './data.js'
+import { useAuth } from './hooks/useAuth.js'
+import SettingsPage from './pages/settings/Settings.jsx'
 import './App.css'
 
 const pages = [
@@ -19,41 +22,33 @@ const pages = [
   { id: 'deliveries', label: 'Deliveries', icon: Truck, badge: 'deliveries' },
   { id: 'payments', label: 'Payments', icon: Wallet },
   { id: 'reports', label: 'Reports', icon: FileBarChart },
+  { id: 'settings', label: 'Settings', icon: Settings },
 ]
 const initialForm = { supplierId: '', orderDate: new Date().toISOString().slice(0, 10), expectedDate: '', status: 'Pending', notes: '', items: [{ product: '', description: '', quantity: 1, price: '' }] }
 const money = (value) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(Number(value || 0))
 const dateLabel = (value) => value ? new Date(`${value}T00:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'Not set'
 
 function App() {
+  const { user, role, logout } = useAuth()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const page = location.pathname.slice(1) || 'dashboard'
+  const setPage = (nextPage) => navigate(`/${nextPage}`)
   const [store, setStore] = useState({ suppliers: [], orders: [], deliveries: [], payments: [], activities: [] })
-  const [page, setPage] = useState('dashboard')
   const [search, setSearch] = useState('')
   const [modal, setModal] = useState(null)
   const [toast, setToast] = useState('')
   const [collapsed, setCollapsed] = useState(false)
   const [mobileMenu, setMobileMenu] = useState(false)
   const [loading, setLoading] = useState(true)
-  const [session, setSession] = useState(null)
-  const [loginError, setLoginError] = useState('')
+  const session = user ? { user } : null
 
   useEffect(() => {
     let active = true
     setLoading(true)
-    loadStore().then((data) => { if (active) { setStore(data); setLoading(false) } }).catch(() => { if (active) setLoading(false) })
+    loadStore().then((data) => { if (active) { setStore(data); setLoading(false) } }).catch((error) => { if (active) { setToast(error.message || 'Could not load workspace data.'); setLoading(false) } })
     return () => { active = false }
-  }, [session])
-
-  useEffect(() => {
-    if (hasSupabase) {
-      supabase.auth.getSession().then(({ data }) => setSession(data.session))
-      const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => setSession(nextSession))
-      return () => listener.subscription.unsubscribe()
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!loading) saveStore(store).catch(() => notify('Could not sync with Supabase. Check your connection.'))
-  }, [store, loading])
+  }, [user?.id])
 
   useEffect(() => {
     if (!toast) return undefined
@@ -65,7 +60,7 @@ function App() {
   const activePage = pages.find((item) => item.id === page)
   const overdue = store.orders.filter((order) => !['Delivered', 'Cancelled'].includes(order.status) && order.expectedDate && order.expectedDate < new Date().toISOString().slice(0, 10)).length
   const pending = store.orders.filter((order) => ['Pending', 'Approved', 'Processing', 'Shipped'].includes(order.status)).length
-  const isAdmin = !hasSupabase || store.role === 'admin'
+  const isAdmin = !hasSupabase || role === 'admin'
   const pageTitle = page === 'dashboard' ? 'Dashboard' : activePage?.label
   const filteredSuppliers = store.suppliers.filter((supplier) => `${supplier.name} ${supplier.contact} ${supplier.email} ${supplier.code}`.toLowerCase().includes(search.toLowerCase()))
   const filteredOrders = store.orders.filter((order) => {
@@ -74,6 +69,10 @@ function App() {
   })
 
   async function commit(nextStore, message) {
+    if (hasSupabase) {
+      try { await saveStore(nextStore, store) }
+      catch (error) { notify(error.message || 'Could not save your changes.'); throw error }
+    }
     setStore(nextStore)
     if (!hasSupabase) saveStore(nextStore).catch(() => notify('Could not save your changes.'))
     setModal(null)
@@ -98,12 +97,13 @@ function App() {
     } catch { notify('Unable to delete record') }
   }
 
-  async function login(event) {
-    event.preventDefault()
-    setLoginError('')
-    const form = new FormData(event.currentTarget)
-    const { error } = await supabase.auth.signInWithPassword({ email: form.get('email'), password: form.get('password') })
-    if (error) setLoginError(error.message)
+  async function signOutAndRedirect() {
+    try {
+      const { error } = await logout()
+      if (error) { notify(error.message || 'Could not sign out. Please try again.'); return }
+    } catch (error) { notify(error.message || 'Could not sign out. Please try again.'); return }
+    if (hasSupabase) setStore({ suppliers: [], orders: [], deliveries: [], payments: [], activities: [] })
+    navigate('/', { replace: true, state: { notice: 'You have been signed out.' } })
   }
 
   function exportCsv() {
@@ -117,31 +117,29 @@ function App() {
     URL.revokeObjectURL(link.href)
   }
 
-  if (hasSupabase && !session) return <main className="login-wrap"><form className="login-panel" onSubmit={login}><div className="brand-mark"><Boxes size={22} /></div><p className="eyebrow">SUPPLIER OPERATIONS</p><h1>Welcome back</h1><p className="muted">Sign in to your organization's workspace.</p><label>Email address<input name="email" type="email" required autoComplete="username" /></label><label>Password<input name="password" type="password" required autoComplete="current-password" /></label>{loginError && <p className="form-error">{loginError}</p>}<button className="button primary full" type="submit">Sign in</button><p className="login-note"><ShieldCheck size={14} /> Secured with Supabase Auth</p></form></main>
-
   return <div className={`app-shell ${collapsed ? 'is-collapsed' : ''} ${mobileMenu ? 'mobile-open' : ''}`}>
     <aside className="sidebar">
-      <a className="brand" href="#dashboard" onClick={() => setPage('dashboard')}><span className="brand-mark"><Boxes size={21} /></span><span className="brand-copy"><strong>Northstar</strong><small>PROCUREMENT</small></span></a>
+      <Link className="brand" to="/dashboard"><span className="brand-mark"><Boxes size={21} /></span><span className="brand-copy"><strong>Northstar</strong><small>PROCUREMENT</small></span></Link>
       <div className="workspace-switch"><span className="workspace-icon">N</span><span className="workspace-copy"><strong>Northstar Group</strong><small>Operations workspace</small></span><ChevronDown size={15} /></div>
       <div className="nav-caption">WORKSPACE</div>
       <nav className="main-nav">{pages.map(({ id, label, icon: Icon, badge }) => <button key={id} className={`nav-item ${page === id ? 'selected' : ''}`} onClick={() => { setPage(id); setMobileMenu(false) }}><Icon size={18} /><span>{label}</span>{badge && <span className="nav-count">{badge === 'orders' ? pending : overdue || ''}</span>}</button>)}</nav>
-      <div className="sidebar-bottom"><div className="help-card"><div className="help-icon"><Activity size={17} /></div><strong>Need a hand?</strong><p>Visit the operations help center.</p><button onClick={() => notify('Help center is not configured yet')}>Open help center <ArrowUpRight size={14} /></button></div><button className="nav-item settings-link" onClick={() => setModal({ type: 'profile' })}><Settings size={18} /><span>Settings</span></button><div className="user-card"><div className="avatar">{session?.user?.email?.[0]?.toUpperCase() || 'A'}</div><div className="user-details"><strong>{session?.user?.email?.split('@')[0] || 'Alex Morgan'}</strong><small>{hasSupabase ? store.role === 'admin' ? 'Administrator' : 'Staff member' : 'Admin · Demo workspace'}</small></div><button className="icon-button" title="Sign out" onClick={async () => { if (hasSupabase) await supabase.auth.signOut(); else setModal({ type: 'profile' }) }}><LogOut size={16} /></button></div></div>
+      <div className="sidebar-bottom"><div className="help-card"><div className="help-icon"><Activity size={17} /></div><strong>Need a hand?</strong><p>Visit the operations help center.</p><button onClick={() => notify('Help center is not configured yet')}>Open help center <ArrowUpRight size={14} /></button></div><div className="user-card"><div className="avatar">{session?.user?.email?.[0]?.toUpperCase() || 'A'}</div><div className="user-details"><strong>{session?.user?.email?.split('@')[0] || 'Alex Morgan'}</strong><small>{hasSupabase ? role === 'admin' ? 'Administrator' : 'Staff member' : 'Admin · Demo workspace'}</small></div><button className="icon-button" title="Sign out" onClick={signOutAndRedirect}><LogOut size={16} /></button></div></div>
     </aside>
     <div className="main-column">
       <header className="topbar"><button className="icon-button mobile-toggle" onClick={() => setMobileMenu(!mobileMenu)} aria-label="Toggle navigation"><Menu size={19} /></button><div className="breadcrumb"><span>Workspace</span><ChevronRight size={14} /><strong>{pageTitle}</strong></div><div className="topbar-actions"><label className="global-search"><Search size={16} /><input placeholder="Search anything..." value={search} onChange={(event) => setSearch(event.target.value)} /><kbd>⌘ K</kbd></label><button className="icon-button notification-button" title="Notifications" onClick={() => setPage('deliveries')}><Bell size={18} />{overdue > 0 && <i />}</button><span className="topbar-divider" /><button className="top-profile" onClick={() => setModal({ type: 'profile' })}><span className="avatar">{session?.user?.email?.[0]?.toUpperCase() || 'A'}</span><ChevronDown size={14} /></button></div></header>
       <main className="page-content">
-        {loading ? <div className="loading-state"><span className="spinner" /> Loading workspace</div> : page === 'dashboard' ? <Dashboard store={store} setPage={setPage} setModal={setModal} search={search} /> : page === 'suppliers' ? <SupplierPage suppliers={filteredSuppliers} setModal={setModal} remove={remove} exportCsv={exportCsv} isAdmin={isAdmin} /> : page === 'orders' ? <OrdersPage orders={filteredOrders} store={store} setModal={setModal} remove={remove} exportCsv={exportCsv} isAdmin={isAdmin} /> : page === 'deliveries' ? <DeliveriesPage store={store} setModal={setModal} search={search} /> : page === 'payments' ? <PaymentsPage store={store} setModal={setModal} search={search} /> : <ReportsPage store={store} search={search} />}
+        {loading ? <div className="loading-state"><span className="spinner" /> Loading workspace</div> : page === 'dashboard' ? <Dashboard store={store} setPage={setPage} setModal={setModal} search={search} user={user} /> : page === 'suppliers' ? <SupplierPage suppliers={filteredSuppliers} setModal={setModal} remove={remove} exportCsv={exportCsv} isAdmin={isAdmin} /> : page === 'orders' ? <OrdersPage orders={filteredOrders} store={store} setModal={setModal} remove={remove} exportCsv={exportCsv} isAdmin={isAdmin} /> : page === 'deliveries' ? <DeliveriesPage store={store} setModal={setModal} search={search} /> : page === 'payments' ? <PaymentsPage store={store} setModal={setModal} search={search} /> : page === 'reports' ? <ReportsPage store={store} search={search} /> : <SettingsPage user={user} role={role} />}
       </main>
     </div>
     {collapsed && <button className="expand-sidebar" title="Expand sidebar" onClick={() => setCollapsed(false)}><ChevronRight size={17} /></button>}
     <button className="collapse-toggle" title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={() => setCollapsed(!collapsed)}>{collapsed ? <ChevronRight size={15} /> : <ChevronLeft size={15} />}</button>
     {mobileMenu && <button className="mobile-scrim" onClick={() => setMobileMenu(false)} aria-label="Close navigation" />}
-    {modal && <Modal modal={modal} store={store} session={session} close={() => setModal(null)} commit={commit} notify={notify} />}
+    {modal && <Modal modal={modal} store={store} session={session} close={() => setModal(null)} commit={commit} notify={notify} onLogout={signOutAndRedirect} />}
     {toast && <div className="toast"><span><Check size={15} /></span>{toast}</div>}
   </div>
 }
 
-function Dashboard({ store, setPage, setModal, search }) {
+function Dashboard({ store, setPage, setModal, search, user }) {
   const orders = store.orders
   const total = orders.filter((order) => order.status !== 'Cancelled').reduce((sum, order) => sum + Number(order.total || 0), 0)
   const chartData = useMemo(() => Array.from({ length: 7 }, (_, index) => {
@@ -159,7 +157,7 @@ function Dashboard({ store, setPage, setModal, search }) {
     { title: 'Purchase amount', value: money(total), detail: 'Total order value', icon: CircleDollarSign, tone: 'blue' },
   ]
   return <>
-    <div className="page-heading"><div><p className="eyebrow">MONDAY, {new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }).toUpperCase()}</p><h1>Good morning, Alex <span>✦</span></h1><p className="muted">Here’s what’s happening across your procurement operations.</p></div><button className="button primary" onClick={() => setModal({ type: 'order' })}><Plus size={17} /> New purchase order</button></div>
+    <div className="page-heading"><div><p className="eyebrow">{new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).toUpperCase()}</p><h1>Good morning, {user?.user_metadata?.full_name?.split(' ')[0] || 'there'} <span>✦</span></h1><p className="muted">Here’s what’s happening across your procurement operations.</p></div><button className="button primary" onClick={() => setModal({ type: 'order' })}><Plus size={17} /> New purchase order</button></div>
     <section className="metric-grid">{metrics.map(({ title, value, detail, icon: Icon, tone }) => <div className="metric-card" key={title}><div className={`metric-icon ${tone}`}><Icon size={19} /></div><span className="metric-menu"><MoreHorizontal size={18} /></span><p>{title}</p><strong>{value}</strong><small>{detail}</small></div>)}</section>
     <section className="dashboard-grid"><article className="panel chart-panel"><div className="panel-heading"><div><h2>Purchase overview</h2><p className="muted">Order value over the last 7 months</p></div><button className="select-button">Last 7 months <ChevronDown size={14} /></button></div><div className="chart-summary"><strong>{money(total)}</strong><span><ArrowUpRight size={14} /> All-time purchase value</span></div><div className="chart-area"><ResponsiveContainer width="100%" height="100%"><AreaChart data={chartData} margin={{ top: 10, right: 12, left: -20, bottom: 0 }}><defs><linearGradient id="chartFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#2f6fed" stopOpacity={0.2} /><stop offset="95%" stopColor="#2f6fed" stopOpacity={0} /></linearGradient></defs><CartesianGrid vertical={false} stroke="#eef1f5" /><XAxis dataKey="month" axisLine={false} tickLine={false} tick={{ fill: '#8b94a3', fontSize: 12 }} dy={10} /><YAxis axisLine={false} tickLine={false} tick={{ fill: '#8b94a3', fontSize: 11 }} tickFormatter={(value) => value ? `$${value / 1000}k` : '$0'} /><Tooltip formatter={(value) => money(value)} contentStyle={{ border: '1px solid #e8ebf0', borderRadius: 8, fontSize: 12 }} /><Area type="monotone" dataKey="amount" stroke="#2f6fed" strokeWidth={2.5} fill="url(#chartFill)" /></AreaChart></ResponsiveContainer></div></article>
       <article className="panel activity-panel"><div className="panel-heading"><div><h2>Activity</h2><p className="muted">Latest updates from your team</p></div><button className="icon-button" aria-label="Activity options"><MoreHorizontal size={18} /></button></div><ActivityList store={store} /></article></section>
@@ -254,7 +252,7 @@ function ReportsPage({ store, search }) {
   return <><PageHeader eyebrow="INSIGHTS" title="Reports" detail="Explore procurement activity and export filtered records." action={<><button className="button secondary" onClick={() => window.print()}><ArrowDownToLine size={16} /> Print</button><button className="button primary" onClick={exportReport}><Download size={16} /> Export CSV</button></>} /><div className="report-tabs">{['Purchase orders', 'Suppliers', 'Deliveries', 'Payments'].map((item) => <button key={item} className={report === item ? 'active' : ''} onClick={() => setReport(item)}>{item}</button>)}</div><div className="report-filters"><label>Supplier<select value={supplier} onChange={(event) => setSupplier(event.target.value)}><option>All suppliers</option>{store.suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label><label>Status<select value={status} onChange={(event) => setStatus(event.target.value)}><option>All statuses</option>{['Pending', 'Approved', 'Processing', 'Shipped', 'Delivered', 'Cancelled'].map((s) => <option key={s}>{s}</option>)}</select></label><label>Payment status<select value={paymentFilter} onChange={(event) => setPaymentFilter(event.target.value)}><option>All payment statuses</option>{['Paid', 'Partially paid', 'Unpaid'].map((s) => <option key={s}>{s}</option>)}</select></label><label>From<input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} /></label><label>To<input type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} /></label></div><div className="report-summary"><div><small>{report} in view</small><strong>{dataset.length}</strong></div><div><small>{report === 'Payments' ? 'Payment total' : 'Total order value'}</small><strong>{money(purchaseTotal)}</strong></div><div><small>Outstanding balance</small><strong>{money(outstandingTotal)}</strong></div></div><div className="panel table-panel">{report === 'Suppliers' ? <div className="responsive-table"><table><thead><tr><th>SUPPLIER</th><th>CONTACT</th><th>PHONE</th><th>EMAIL</th><th>REGISTERED</th></tr></thead><tbody>{filteredSuppliers.map((item) => <tr key={item.id}><td>{item.name}</td><td>{item.contact}</td><td>{item.phone}</td><td>{item.email}</td><td>{dateLabel(item.registeredAt)}</td></tr>)}</tbody></table>{!filteredSuppliers.length && <Empty icon={BriefcaseBusiness} title="No suppliers in this report" detail="Adjust the filters to see matching supplier records." />}</div> : report === 'Payments' ? <div className="responsive-table"><table><thead><tr><th>DATE</th><th>ORDER</th><th>SUPPLIER</th><th>METHOD</th><th>AMOUNT</th></tr></thead><tbody>{filteredPayments.map((payment) => { const order = store.orders.find((item) => item.id === payment.orderId); return <tr key={payment.id}><td>{dateLabel(payment.date)}</td><td>{order?.number || 'Order removed'}</td><td>{store.suppliers.find((item) => item.id === order?.supplierId)?.name || 'Unknown supplier'}</td><td>{payment.method}</td><td className="amount-cell">{money(payment.amount)}</td></tr> })}</tbody></table>{!filteredPayments.length && <Empty icon={Wallet} title="No payments in this report" detail="Adjust the filters or record a payment." />}</div> : <OrderTable orders={filteredOrders} store={store} compact />}</div></>
 }
 
-function Modal({ modal, store, session, close, commit, notify }) {
+function Modal({ modal, store, session, close, commit, notify, onLogout }) {
   const record = modal.record
   const isEdit = Boolean(record?.id)
   const [items, setItems] = useState(record?.items || initialForm.items)
@@ -290,7 +288,7 @@ function Modal({ modal, store, session, close, commit, notify }) {
   }
 
   return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && close()}><section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div className="modal-header"><div><p className="eyebrow">{modal.type === 'order' ? 'PROCUREMENT' : 'WORKSPACE'}</p><h2 id="modal-title">{title}</h2></div><button className="icon-button" onClick={close} aria-label="Close dialog"><X size={19} /></button></div>
-    {modal.type === 'profile' ? <div className="profile-content"><div className="avatar large-avatar">{session?.user?.email?.[0]?.toUpperCase() || 'A'}</div><div><strong>{session?.user?.email || 'Alex Morgan'}</strong><p className="muted">{hasSupabase ? store.role === 'admin' ? 'Administrator' : 'Staff member' : 'Admin · Demo workspace'}</p></div><button className="button secondary full" onClick={async () => { if (hasSupabase) await supabase.auth.signOut(); close() }}><LogOut size={16} /> Sign out</button><p className="login-note"><ShieldCheck size={15} /> Profile and access are managed by your workspace.</p></div> : modal.type === 'supplierDetails' ? <div className="supplier-detail-list">{[['Supplier ID', record.code], ['Company', record.name], ['Contact person', record.contact], ['Phone', record.phone], ['Email', record.email], ['Business address', record.address], ['Products supplied', record.products], ['Date registered', dateLabel(record.registeredAt)]].map(([label, value]) => <div key={label}><small>{label}</small><strong>{value || 'Not provided'}</strong></div>)}<div className="modal-footer"><button type="button" className="button secondary" onClick={close}>Close</button></div></div> : <form onSubmit={submit}>
+    {modal.type === 'profile' ? <div className="profile-content"><div className="avatar large-avatar">{session?.user?.email?.[0]?.toUpperCase() || 'A'}</div><div><strong>{session?.user?.email || 'Alex Morgan'}</strong><p className="muted">{hasSupabase ? store.role === 'admin' ? 'Administrator' : 'Staff member' : 'Admin · Demo workspace'}</p></div><button className="button secondary full" onClick={onLogout}><LogOut size={16} /> Sign out</button><p className="login-note"><ShieldCheck size={15} /> Profile and access are managed by your workspace.</p></div> : modal.type === 'supplierDetails' ? <div className="supplier-detail-list">{[['Supplier ID', record.code], ['Company', record.name], ['Contact person', record.contact], ['Phone', record.phone], ['Email', record.email], ['Business address', record.address], ['Products supplied', record.products], ['Date registered', dateLabel(record.registeredAt)]].map(([label, value]) => <div key={label}><small>{label}</small><strong>{value || 'Not provided'}</strong></div>)}<div className="modal-footer"><button type="button" className="button secondary" onClick={close}>Close</button></div></div> : <form onSubmit={submit}>
       {modal.type === 'supplier' && <div className="form-grid"><Field name="name" label="Company name" required defaultValue={record?.name} /><Field name="contact" label="Contact person" required defaultValue={record?.contact} /><Field name="phone" label="Phone number" defaultValue={record?.phone} /><Field name="email" label="Email address" type="email" defaultValue={record?.email} /><Field name="address" label="Business address" wide defaultValue={record?.address} /><Field name="products" label="Products supplied" wide defaultValue={record?.products} placeholder="e.g. Office supplies, packaging" /></div>}
       {modal.type === 'order' && <><div className="form-grid"><label className="field wide">Supplier<select name="supplierId" required defaultValue={record?.supplierId || ''}><option value="" disabled>Select a supplier</option>{store.suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label><Field name="orderDate" label="Order date" type="date" required defaultValue={record?.orderDate || initialForm.orderDate} /><Field name="expectedDate" label="Expected delivery" type="date" defaultValue={record?.expectedDate} /><label className="field wide">Order status<select name="status" defaultValue={record?.status || 'Pending'}>{['Pending', 'Approved', 'Processing', 'Shipped', 'Delivered', 'Cancelled'].map((s) => <option key={s}>{s}</option>)}</select></label></div><div className="items-editor"><div className="items-heading"><strong>Order items</strong><button type="button" className="text-button" onClick={() => setItems([...items, { product: '', description: '', quantity: 1, price: '' }])}><Plus size={14} /> Add item</button></div>{items.map((item, index) => <div className="item-edit-row" key={index}><input aria-label="Product name" placeholder="Product name" value={item.product} onChange={(e) => setItems(items.map((v, i) => i === index ? { ...v, product: e.target.value } : v))} /><input aria-label="Description" placeholder="Description" value={item.description} onChange={(e) => setItems(items.map((v, i) => i === index ? { ...v, description: e.target.value } : v))} /><input aria-label="Quantity" type="number" min="1" placeholder="Qty" value={item.quantity} onChange={(e) => setItems(items.map((v, i) => i === index ? { ...v, quantity: e.target.value } : v))} /><input aria-label="Unit price" type="number" min="0" step="0.01" placeholder="Unit price" value={item.price} onChange={(e) => setItems(items.map((v, i) => i === index ? { ...v, price: e.target.value } : v))} />{items.length > 1 && <button type="button" className="icon-button remove-item" onClick={() => setItems(items.filter((_, i) => i !== index))} aria-label="Remove item"><X size={15} /></button>}</div>)}<div className="order-total"><span>Order total</span><strong>{money(total)}</strong></div></div><label className="field notes-field">Order notes<textarea name="notes" rows="2" defaultValue={record?.notes} placeholder="Add details for this order..." /></label></>}
       {modal.type === 'delivery' && <div className="form-grid"><label className="field wide">Delivery status<select name="status" defaultValue={record?.status || 'Shipped'}>{['Pending', 'Approved', 'Processing', 'Shipped', 'Delivered', 'Cancelled'].map((s) => <option key={s}>{s}</option>)}</select></label><Field name="actualDate" label="Actual delivery date" type="date" defaultValue={record?.actualDate} /><label className="field wide">Delivery remarks<textarea name="remarks" rows="3" defaultValue={record?.remarks} placeholder="Add tracking information or delivery notes" /></label></div>}
